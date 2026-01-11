@@ -1,3 +1,8 @@
+import os
+
+# 🚨 Force TensorFlow to use CPU (Render has no GPU)
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client
@@ -5,63 +10,65 @@ from dotenv import load_dotenv
 from model_utils import predict_image
 from PIL import Image
 import io
-import os
 import uuid
 
 # --------------------------------------------------
-# 1️⃣ Load .env
+# Load environment variables
 # --------------------------------------------------
-load_dotenv(dotenv_path=".env", override=True)
+load_dotenv()
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
 if not SUPABASE_URL or not SUPABASE_KEY:
-    raise RuntimeError("SUPABASE_URL or SUPABASE_KEY missing in .env")
+    raise RuntimeError("SUPABASE_URL or SUPABASE_KEY missing")
 
 # --------------------------------------------------
-# 2️⃣ Supabase Client
+# Supabase client
 # --------------------------------------------------
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # --------------------------------------------------
-# 3️⃣ FastAPI App
+# FastAPI app
 # --------------------------------------------------
 app = FastAPI(title="Microplastic Detection AI")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"],   # allow Vercel frontend
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # --------------------------------------------------
-# 4️⃣ Health Check
+# Health check
 # --------------------------------------------------
 @app.get("/")
 def root():
-    return {"status": "Backend running"}
+    return {"status": "Microplastic AI backend running"}
 
 # --------------------------------------------------
-# 5️⃣ Prediction API
+# Prediction endpoint
 # --------------------------------------------------
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)):
     try:
-        # 1️⃣ Read uploaded image
+        # Read uploaded image
         contents = await file.read()
+
+        # Open image safely (TIFF, PNG, JPG all supported)
         image = Image.open(io.BytesIO(contents)).convert("RGB")
 
-        # 2️⃣ Save temporarily for AI model
+        # Save temp file
         temp_filename = f"{uuid.uuid4()}.jpg"
-        temp_path = f"temp_{temp_filename}"
+        temp_path = f"/tmp/{temp_filename}"
         image.save(temp_path)
 
-        # 3️⃣ Run AI model
+        # Run model
         label, confidence = predict_image(temp_path)
 
-        # 4️⃣ Decide contamination level
+        # Contamination level
         if confidence > 0.75:
             level = "High"
         elif confidence > 0.5:
@@ -69,13 +76,13 @@ async def predict(file: UploadFile = File(...)):
         else:
             level = "Low"
 
-        # 5️⃣ Upload to Supabase Storage
+        # Upload to Supabase storage
         with open(temp_path, "rb") as f:
             supabase.storage.from_("microplastic-images").upload(temp_filename, f)
 
         image_url = supabase.storage.from_("microplastic-images").get_public_url(temp_filename)
 
-        # 6️⃣ Save result to database
+        # Save to Supabase database
         supabase.table("predictions").insert({
             "image_url": image_url,
             "predicted_type": label,
@@ -83,7 +90,7 @@ async def predict(file: UploadFile = File(...)):
             "contamination_level": level
         }).execute()
 
-        # 7️⃣ Delete temp file
+        # Remove temp file
         os.remove(temp_path)
 
         return {
@@ -94,4 +101,4 @@ async def predict(file: UploadFile = File(...)):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return HTTPException(status_code=500, detail=str(e))
